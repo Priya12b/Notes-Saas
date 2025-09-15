@@ -1,189 +1,39 @@
-# Multi-Tenant SaaS Notes Application
+# Notes SaaS Application
 
-This repository contains a full-stack SaaS Notes application built with **Next.js (API routes + frontend)**, **MongoDB** and **Mongoose**.  
-It implements **multi-tenancy**, **role-based access control** and **subscription feature gating** as required in the assignment.
+## Multi-Tenancy Implementation
 
----
+This application uses a **shared schema** approach for multi-tenancy. This means that all tenants' data resides within the same MongoDB database and collections (e.g., `users`, `notes`, `tenants`).  A `tenant` field (a string representing the tenant's slug) is added to the `User` and `Note` models to differentiate data belonging to different tenants.
 
-## 1. Multi-Tenancy
+### Why Shared Schema?
 
-### Approach  
-We use a **shared-schema, single database** approach. All tenants (companies) share the same MongoDB database and the same Mongoose models, but every document has a **`tenant` (slug)** field:
+I chose the shared schema approach for the following reasons:
 
-- `Tenant` model: stores metadata for each tenant (slug, name, plan).
-- `User` model: includes `tenant` to link each user to exactly one tenant.
-- `Note` model: includes `tenant` to link each note to exactly one tenant.
+*   **Simplicity:** It's easier to set up and manage than schema-per-tenant or database-per-tenant approaches.
+*   **Resource Efficiency:** It consumes fewer database resources compared to database-per-tenant.
+*   **Suitable for Scale:** For this project's scale, the shared schema provides a good balance between isolation and manageability.
 
-Example `Note` document:
+### Data Isolation
 
-```json
-{
-  "_id": "650ad1…",
-  "title": "Meeting notes",
-  "content": "…",
-  "tenant": "acme",
-  "authorEmail": "admin@acme.test",
-  "authorId": "64f…",
-  "createdAt": "2025-09-14T10:00:00Z"
-}
+Data isolation is enforced at the application level through the following mechanisms:
 
+*   **Authentication:** Users are authenticated using JWTs, which include the tenant slug in the payload.
+*   **Authorization:** API endpoints use the `requireAuth` middleware to verify the JWT and extract the tenant slug.
+*   **Query Filtering:** All database queries for `User` and `Note` models include a filter on the `tenant` field to ensure that only data belonging to the current tenant is accessed. For example:
 
-Why this approach
+    ```javascript
+    // Example: Fetching notes for a specific tenant
+    Note.find({ tenant: tenant.slug })
+    ```
 
-Simplicity: only one database connection and one set of models to maintain.
+    This ensures that users can only access data associated with their tenant.
+*   **Role-Based Access Control (RBAC):** Certain endpoints (e.g., `/tenants/:slug/users`, `/tenants/:slug/upgrade`) are restricted to users with the `Admin` role within their respective tenants. This prevents unauthorized access to tenant management functions.
 
-Resource efficiency: no need to provision separate schemas/databases for each tenant during tests.
+### Considerations
 
-Meets assignment: still enforces isolation at the application layer.
+While the shared schema approach is suitable for this project, it's important to consider its limitations for larger, more complex applications:
 
-How we ensure data isolation
+*   **Potential for Data Breaches:** Although safeguards are in place, there's a theoretical risk of data leakage if a vulnerability is exploited.
+*   **Performance:** As the database grows, query performance may degrade due to the need to filter by tenant.
+*   **Migration Complexity:** Migrating data between tenants can be more complex than with schema-per-tenant or database-per-tenant approaches.
 
-All API handlers run behind an authentication middleware (requireAuth / requireRole).
-
-The middleware decodes the JWT, loads the user and tenant from the database and attaches them to req.ctx.
-
-Every CRUD operation explicitly filters by tenant:
-
-await Note.find({ tenant: req.ctx.tenant.slug });
-
-
-This guarantees that:
-
-Users can never access notes of another tenant.
-
-Admin actions like upgrade apply only to the tenant matching the user’s tenant.
-
-Automated tests can verify this by logging in as different tenant users and ensuring they see only their own data.
-
-2. Authentication & Authorization
-
-JWT-based login implemented in /pages/api/auth/login.js.
-
-Roles:
-
-Admin: can invite users (future feature) and upgrade subscription.
-
-Member: can create, view, edit and delete notes, but cannot upgrade or invite.
-
-Mandatory test accounts (password: password):
-
-Email	Role	Tenant
-admin@acme.test
-	Admin	Acme
-user@acme.test
-	Member	Acme
-admin@globex.test
-	Admin	Globex
-user@globex.test
-	Member	Globex
-3. Subscription Feature Gating
-
-Each tenant has a plan field in the Tenant model:
-
-plan: { type: String, enum: ['free','pro'], default: 'free' }
-
-
-Free plan: tenant limited to maximum 3 notes (enforced in pages/api/notes/index.js before creating a note).
-
-Pro plan: unlimited notes.
-
-Upgrade endpoint:
-
-POST /api/tenants/:slug/upgrade
-
-
-Accessible only by an Admin belonging to that tenant.
-
-Sets plan to "pro" in the database.
-
-The limit is lifted immediately for all users of that tenant.
-
-4. Notes API (CRUD)
-
-All endpoints require authentication. All responses are tenant-scoped:
-
-Method	Endpoint	Description
-POST	/api/notes	Create a note (checks plan limit)
-GET	/api/notes	List notes for the current tenant
-GET	/api/notes/:id	Retrieve a specific note (isolated)
-PUT	/api/notes/:id	Update a note
-DELETE	/api/notes/:id	Delete a note
-5. Deployment
-
-Backend + frontend hosted on Vercel.
-
-CORS enabled via utils/cors.js so automated scripts and dashboards can access the API.
-
-Health endpoint:
-
-GET /api/health → { "status": "ok" }
-
-6. Frontend
-
-Minimal React/Next frontend with:
-
-Login page using the predefined accounts.
-
-Notes page for listing/creating/deleting notes.
-
-UpgradeCard component shows current plan and “Upgrade to Pro” button when on Free plan.
-
-Plan status is fetched from the API so that browser changes do not reset it.
-
-7. Running Locally
-# 1. Clone
-git clone <repo-url>
-cd project
-
-# 2. Install
-npm install
-
-# 3. Environment variables
-cp .env.example .env   # and set MONGODB_URI, JWT_SECRET, etc.
-
-# 4. Seed test data
-npm run seed   # calls /api/seed.js to insert tenants and test users
-
-# 5. Start dev server
-npm run dev
-
-
-Then visit http://localhost:3000
- and log in using one of the test accounts.
-
-8. Security Notes
-
-All sensitive operations are wrapped with requireRole('Admin').
-
-All CRUD endpoints always filter by tenant.
-
-JWT tokens are signed with JWT_SECRET from .env.
-
-9. Folder Structure
-lib/
-  db.js           # MongoDB connection
-  auth.js         # JWT auth + role helpers
-models/
-  Tenant.js
-  User.js
-  Note.js
-pages/api/
-  auth/login.js
-  tenants/[slug]/upgrade.js
-  notes/index.js
-  notes/[id].js
-  health.js
-utils/
-  cors.js
-  response.js
-  validation.js
-pages/
-  index.js        # Login page
-  notes.js        # Notes UI
-components/
-  UpgradeCard.js
-README.md         # This file
-
-10. License
-
-MIT (for assignment/demo use)
+For larger applications with stricter isolation requirements, a schema-per-tenant or database-per-tenant approach may be more appropriate.
